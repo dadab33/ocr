@@ -36,6 +36,8 @@ $projectorSha256 = "F9A68FABBA69C3B81E153367B2C7521030B0FA8BB0DE400C9599C8E6725F
 $runtimeUrl = "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-win-cpu-x64.zip"
 $runtimeBytes = 27446602L
 $runtimeSha256 = "6DDC1B22F4D41C191097CB1474E6CCC64D76F006C2B178CB04C61E64CDDC103F"
+$releaseExeBytes = 224205884L
+$releaseExeSha256 = "B85C0BCC7A9BB27E7F9C02B349F726CE0AC3F0B45BBF763CF9A1DE32983D19F7"
 
 function Test-ProcessAtPath([string]$Name, [string]$Path) {
     $fullPath = [IO.Path]::GetFullPath($Path)
@@ -46,37 +48,6 @@ function Test-ProcessAtPath([string]$Name, [string]$Path) {
                 [IO.Path]::GetFullPath($_.ExecutablePath).Equals($fullPath, [StringComparison]::OrdinalIgnoreCase)
             }
     )
-}
-
-function Get-ReleaseAsset([string]$Repo, [string]$Tag, [string]$Token) {
-    $apiBase = "https://api.github.com/repos/$Repo/releases"
-    if ($Tag -eq "latest") {
-        $uri = "$apiBase/latest"
-    } else {
-        $escapedTag = [Uri]::EscapeDataString($Tag)
-        $uri = "$apiBase/tags/$escapedTag"
-    }
-
-    $headers = @{
-        Accept = "application/vnd.github+json"
-        "X-GitHub-Api-Version" = "2022-11-28"
-    }
-    if ($Token) { $headers.Authorization = "Bearer $Token" }
-
-    try {
-        $release = Invoke-RestMethod -Uri $uri -Headers $headers -Method Get -UserAgent "OCRLocal-deploy"
-    } catch {
-        throw "Impossible de lire la Release GitHub '$Tag' de $Repo. Pour ce dépôt privé, définis OCRLOCAL_GITHUB_TOKEN avec un jeton ayant Contents: read. Détail : $($_.Exception.Message)"
-    }
-
-    $asset = $release.assets | Where-Object { $_.name -eq "OCRLocal.exe" } | Select-Object -First 1
-    if (-not $asset) {
-        $asset = $release.assets | Where-Object { $_.name -eq "OCRLocal-preview.exe" } | Select-Object -First 1
-    }
-    if (-not $asset) {
-        throw "La Release '$($release.tag_name)' ne contient pas OCRLocal.exe ni OCRLocal-preview.exe. Publie dist\OCRLocal-preview.exe comme asset OCRLocal.exe, puis relance."
-    }
-    return @{ Release = $release; Asset = $asset; Token = $Token }
 }
 
 function Download-VerifiedFile(
@@ -111,38 +82,31 @@ function Download-VerifiedFile(
     Write-Host "SHA-256 vérifié : $(Split-Path -Leaf $Path)" -ForegroundColor DarkGreen
 }
 
-function Download-Exe([string]$Path, [string]$Token, [string]$DirectUrl, [string]$DirectSha256) {
+function Download-Exe([string]$Path, [string]$DirectUrl, [string]$DirectSha256) {
     $expectedBytes = $null
     $expectedHash = $DirectSha256
     $downloadUrl = $DirectUrl
-    $headers = @{}
 
     if (-not $downloadUrl) {
-        $releaseInfo = Get-ReleaseAsset -Repo $Repository -Tag $ReleaseTag -Token $Token
-        $asset = $releaseInfo.Asset
-        $downloadUrl = $asset.url
-        $expectedBytes = [long]$asset.size
-        if ($asset.digest -match "^sha256:([0-9a-fA-F]{64})$") {
-            $expectedHash = $Matches[1].ToUpperInvariant()
+        if ($ReleaseTag -eq "latest") {
+            $downloadUrl = "https://github.com/$Repository/releases/latest/download/OCRLocal.exe"
+        } else {
+            $escapedTag = [Uri]::EscapeDataString($ReleaseTag)
+            $downloadUrl = "https://github.com/$Repository/releases/download/$escapedTag/OCRLocal.exe"
         }
-        $headers.Accept = "application/octet-stream"
-        $headers["X-GitHub-Api-Version"] = "2022-11-28"
-        if ($Token) { $headers.Authorization = "Bearer $Token" }
-        Write-Host "Release sélectionnée : $($releaseInfo.Release.tag_name)" -ForegroundColor Cyan
-    } elseif ($Token) {
-        $directUri = [Uri]$downloadUrl
-        if ($directUri.Scheme -ne "https") { throw "ExeUrl doit utiliser HTTPS." }
-        if ($directUri.Host -eq "github.com" -or $directUri.Host -eq "api.github.com") {
-            $headers.Authorization = "Bearer $Token"
+
+        if (-not $expectedHash -and ($ReleaseTag -eq "latest" -or $ReleaseTag -eq "v0.1.0")) {
+            $expectedBytes = $releaseExeBytes
+            $expectedHash = $releaseExeSha256
         }
     }
 
     $stagedPath = Join-Path $stagingDir "OCRLocal.exe.download"
     Write-Host "Téléchargement de l’EXE..." -ForegroundColor Cyan
     try {
-        Invoke-WebRequest -Uri $downloadUrl -Headers $headers -OutFile $stagedPath -UseBasicParsing -UserAgent "OCRLocal-deploy"
+        Invoke-WebRequest -Uri $downloadUrl -OutFile $stagedPath -UseBasicParsing -UserAgent "OCRLocal-deploy"
     } catch {
-        throw "Échec du téléchargement de l’EXE : $($_.Exception.Message)"
+        throw "Échec du téléchargement de l’EXE depuis $downloadUrl : $($_.Exception.Message)"
     }
 
     $download = Get-Item -LiteralPath $stagedPath
@@ -170,14 +134,6 @@ function Download-Exe([string]$Path, [string]$Token, [string]$DirectUrl, [string
     Write-Host "EXE téléchargé. SHA-256 : $actualHash" -ForegroundColor DarkGreen
 }
 
-$token = $env:OCRLOCAL_GITHUB_TOKEN
-if (-not $token) {
-    $gh = Get-Command gh.exe -ErrorAction SilentlyContinue
-    if ($gh) {
-        try { $token = (& $gh.Source auth token --hostname github.com 2>$null | Select-Object -First 1).Trim() } catch { $token = "" }
-    }
-}
-
 if ($ExeUrl -and ([Uri]$ExeUrl).Scheme -ne "https") {
     throw "ExeUrl doit utiliser HTTPS."
 }
@@ -195,7 +151,7 @@ if ($runningServer.Count -gt 0) {
 New-Item -ItemType Directory -Force -Path $destinationPath,$modelDir,$runtimeDir,$stagingDir | Out-Null
 $success = $false
 try {
-    Download-Exe -Path $exePath -Token $token -DirectUrl $ExeUrl -DirectSha256 $ExeSha256
+    Download-Exe -Path $exePath -DirectUrl $ExeUrl -DirectSha256 $ExeSha256
 
     Download-VerifiedFile `
         -Url "$modelBaseUrl/$modelFile?download=true" `

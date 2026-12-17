@@ -90,16 +90,15 @@ Cette intégration utilise l’extraction visuelle directe de Qwen3-VL ; elle n�
 
 ## Déployer sans installer Python ni Tesseract
 
-`setup-workpc.ps1` (alias direct de `deploy-workpc.ps1`) télécharge l’EXE précompilé depuis une GitHub Release et prépare à côté le sidecar Qwen3-VL et le moteur llama.cpp CPU. Il vérifie les SHA-256 des modèles et du moteur, n’utilise ni winget ni Python, et ne modifie ni le registre ni le `PATH` système. Tesseract et l’interface sont déjà embarqués dans l’EXE. **C’est le script à utiliser sur un PC cible sans installation.**
+`setup-workpc.ps1` (alias direct de `deploy-workpc.ps1`) télécharge l’EXE précompilé depuis l’URL publique de la GitHub Release et prépare à côté le sidecar Qwen3-VL et le moteur llama.cpp CPU. Il vérifie le SHA-256 de la Release v0.1.0, les modèles et le moteur. Il n’utilise ni winget ni Python et ne modifie ni le registre ni le `PATH` système. Tesseract et l’interface sont déjà embarqués dans l’EXE. **C’est le script à utiliser sur un PC cible sans installation.**
 
-Le dépôt est privé : publiez d’abord l’EXE validé comme asset `OCRLocal.exe` (ou `OCRLocal-preview.exe`) d’une GitHub Release. Sur le PC cible, fournissez un jeton GitHub à lecture seule (`Contents: read`) dans `OCRLOCAL_GITHUB_TOKEN`, puis lancez :
+Télécharge l’asset `OCRLocal-deploy-scripts.zip` depuis la Release, décompresse-le, puis lance sur le PC cible :
 
 ```powershell
-$env:OCRLOCAL_GITHUB_TOKEN = "<jeton en lecture seule>"
 .\setup-workpc.ps1 -ReleaseTag "v0.1.0" -Destination "$env:LOCALAPPDATA\Programs\OCRLocal"
 ```
 
-Le script n’exige pas GitHub CLI : si le dépôt est privé, il utilise `OCRLOCAL_GITHUB_TOKEN` (ou le jeton d’un `gh` déjà présent). Si l’EXE est hébergé ailleurs, passe une URL HTTPS avec `-ExeUrl` (et éventuellement `-ExeSha256`). Le dossier déployé contient `OCRLocal.exe` et le dossier `ai\` complet ; garde-les ensemble. Les types personnalisés ne sont pas dans l’EXE : la fiche **Facture** reste dans `%LOCALAPPDATA%\OCRLocal\document_types.json` sur le PC où elle a été créée. Les exemples d’apprentissage locaux ne sont pas copiés par ce script.
+Le dossier déployé contient `OCRLocal.exe` et le dossier `ai\` complet ; garde-les ensemble. Si l’EXE est hébergé ailleurs, passe une URL HTTPS avec `-ExeUrl` (et éventuellement `-ExeSha256`). Les types personnalisés ne sont pas dans l’EXE : la fiche **Facture** reste dans `%LOCALAPPDATA%\OCRLocal\document_types.json` sur le PC où elle a été créée. Les exemples d’apprentissage locaux ne sont pas copiés par ce script.
 
 ## Configuration et données locales
 
