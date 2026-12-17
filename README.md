@@ -45,13 +45,13 @@ python main.py
 
 La génération doit se faire sous Windows. `build.ps1` ne télécharge rien : il vérifie les dépendances présentes et embarque les fichiers locaux. Il faut préparer au préalable `vendor\tesseract\` avec `tesseract.exe`, ses DLL et `tessdata\fra.traineddata` (les modèles `eng` et `osd` sont facultatifs). Vous pouvez aussi définir `TESSERACT_HOME` vers cette distribution. Dans l’espace de travail livré ici, Tesseract 5.5.3 et les modèles français/anglais sont déjà placés dans `vendor\tesseract\`. Les licences tierces sont conservées à côté des binaires et modèles.
 
-Sur un nouveau poste Windows connecté à Internet, le script `setup-workpc.ps1` automatise l’installation éventuelle de Python/Tesseract via winget, la préparation de `fra.traineddata`, l’installation des dépendances, les tests, le build et le téléchargement/vérification des poids Qwen ainsi que du moteur llama.cpp CPU. Comme ce dépôt GitHub est privé, il faut d’abord s’authentifier et le cloner :
+Pour construire l’EXE depuis les sources sur un poste de développement, `build-workpc.ps1` automatise éventuellement l’installation de Python/Tesseract via winget, prépare `fra.traineddata`, installe les dépendances, exécute les tests et construit l’EXE. Il télécharge aussi les poids Qwen et llama.cpp. Comme ce dépôt GitHub est privé, il faut d’abord s’authentifier et le cloner :
 
 ```powershell
 gh auth login --hostname github.com --web --git-protocol https
 gh repo clone dadab33/ocr
 Set-Location .\ocr
-.\setup-workpc.ps1
+.\build-workpc.ps1
 ```
 
 Le script s’arrête si `OCRLocal.exe` est déjà ouvert : fermez l’application puis relancez-le. Il produit `dist\OCRLocal.exe` et le sidecar complet dans `dist\ai\`.
@@ -90,13 +90,13 @@ Cette intégration utilise l’extraction visuelle directe de Qwen3-VL ; elle n�
 
 ## Déployer sans installer Python ni Tesseract
 
-`deploy-workpc.ps1` télécharge l’EXE depuis une GitHub Release et prépare à côté le sidecar Qwen3-VL et le moteur llama.cpp CPU. Il vérifie les SHA-256 des modèles et du moteur, n’utilise ni winget ni Python, et ne modifie ni le registre ni le `PATH` système. Tesseract et l’interface sont déjà embarqués dans l’EXE.
+`setup-workpc.ps1` (alias direct de `deploy-workpc.ps1`) télécharge l’EXE précompilé depuis une GitHub Release et prépare à côté le sidecar Qwen3-VL et le moteur llama.cpp CPU. Il vérifie les SHA-256 des modèles et du moteur, n’utilise ni winget ni Python, et ne modifie ni le registre ni le `PATH` système. Tesseract et l’interface sont déjà embarqués dans l’EXE. **C’est le script à utiliser sur un PC cible sans installation.**
 
 Le dépôt est privé : publiez d’abord l’EXE validé comme asset `OCRLocal.exe` (ou `OCRLocal-preview.exe`) d’une GitHub Release. Sur le PC cible, fournissez un jeton GitHub à lecture seule (`Contents: read`) dans `OCRLOCAL_GITHUB_TOKEN`, puis lancez :
 
 ```powershell
 $env:OCRLOCAL_GITHUB_TOKEN = "<jeton en lecture seule>"
-.\deploy-workpc.ps1 -ReleaseTag "votre-tag" -Destination "$env:LOCALAPPDATA\Programs\OCRLocal"
+.\setup-workpc.ps1 -ReleaseTag "v0.1.0" -Destination "$env:LOCALAPPDATA\Programs\OCRLocal"
 ```
 
 Le script n’exige pas GitHub CLI : si le dépôt est privé, il utilise `OCRLOCAL_GITHUB_TOKEN` (ou le jeton d’un `gh` déjà présent). Si l’EXE est hébergé ailleurs, passe une URL HTTPS avec `-ExeUrl` (et éventuellement `-ExeSha256`). Le dossier déployé contient `OCRLocal.exe` et le dossier `ai\` complet ; garde-les ensemble. Les types personnalisés ne sont pas dans l’EXE : la fiche **Facture** reste dans `%LOCALAPPDATA%\OCRLocal\document_types.json` sur le PC où elle a été créée. Les exemples d’apprentissage locaux ne sont pas copiés par ce script.
