@@ -327,6 +327,49 @@ class FormatTests(unittest.TestCase):
 
             self.assertEqual(fields, {"nom": "DUPONT", "sexe": "F"})
 
+    def test_vision_classifies_and_maps_fields_by_meaning(self):
+        from ocrdesk.vision import LocalVisionOCR
+
+        class NoFallback:
+            available = False
+            error = "OCR indisponible"
+
+        vision = LocalVisionOCR(NoFallback())
+        with tempfile.TemporaryDirectory() as temporary:
+            sidecar = Path(temporary)
+            vision.model_path = sidecar / "model.gguf"
+            vision.projector_path = sidecar / "mmproj.gguf"
+            vision.server_path = sidecar / "llama-server.exe"
+            for path in (vision.model_path, vision.projector_path, vision.server_path):
+                path.touch()
+            vision._complete = lambda _images, _prompt, max_tokens=384, json_mode=False: (
+                '{"document_type_id":"facture","fields":'
+                '{"numero_facture":"0115126036378","montant_ttc":"126.30 EUR","unknown":"ignored"}}'
+            )
+            doc_type = {
+                "id": "facture",
+                "name": "Facture",
+                "keywords": ["Facture montant TTC et fournitures commandés"],
+                "fields": [
+                    {"id": "numero_facture", "name": "Numéro de la facture", "aliases": []},
+                    {"id": "montant_ttc", "name": "Montant TTC", "aliases": []},
+                ],
+            }
+
+            result = vision.classify_and_extract_fields(
+                [b"image"], "FACTURE N° 0115126036378\nTOTAL TTC 126.30 EUR", [doc_type]
+            )
+
+            self.assertEqual(result["document_type_id"], "facture")
+            self.assertEqual(result["fields"], {
+                "numero_facture": "0115126036378",
+                "montant_ttc": "126.30 EUR",
+            })
+
+            vision._vision_error = "previous timeout"
+            vision.reset_request()
+            self.assertTrue(vision.vision_operational)
+
 
 if __name__ == "__main__":
     unittest.main()

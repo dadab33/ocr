@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from collections import deque
 import json
 import os
 from pathlib import Path
@@ -53,6 +54,15 @@ class LocalVisionOCR:
         self._request_lock = threading.Lock()
         self._request_state = threading.local()
         self._vision_error = ""
+        self._server_stderr: deque[str] = deque(maxlen=80)
+        self._server_stderr_reader: threading.Thread | None = None
+
+    def _capture_server_stderr(self, stream) -> None:
+        try:
+            for line in iter(stream.readline, b""):
+                self._server_stderr.append(line.decode("utf-8", errors="replace").rstrip())
+        except OSError:
+            pass
 
     @property
     def vision_available(self) -> bool:
@@ -85,6 +95,7 @@ class LocalVisionOCR:
     def reset_request(self) -> None:
         self._request_state.engine = ""
         self._request_state.vision_used = False
+        self._vision_error = ""
 
     @property
     def error(self) -> str:
@@ -112,6 +123,7 @@ class LocalVisionOCR:
                 port = listener.getsockname()[1]
 
             threads = max(2, min(os.cpu_count() or 4, 8))
+            self._server_stderr.clear()
             command = [
                 str(self.server_path),
                 "--model", str(self.model_path),
@@ -126,25 +138,65 @@ class LocalVisionOCR:
                 "--jinja",
             ]
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            environment = os.environ.copy()
+            bundle_dir = getattr(sys, "_MEIPASS", None)
+            if bundle_dir:
+                normalized_bundle_dir = os.path.normcase(os.path.abspath(bundle_dir))
+                path_entries = [
+                    entry for entry in environment.get("PATH", "").split(os.pathsep)
+                    if not entry or os.path.normcase(os.path.abspath(entry.strip('"'))) != normalized_bundle_dir
+                ]
+                environment["PATH"] = os.pathsep.join([str(self.server_path.parent), *path_entries])
+            set_dll_directory = None
+            if os.name == "nt" and getattr(sys, "frozen", False) and bundle_dir:
+                import ctypes
+
+                set_dll_directory = ctypes.windll.kernel32.SetDllDirectoryW
+                set_dll_directory.argtypes = [ctypes.c_wchar_p]
+                set_dll_directory.restype = ctypes.c_bool
             try:
-                self._process = subprocess.Popen(
-                    command,
-                    cwd=str(self.server_path.parent),
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    creationflags=creationflags,
-                )
+                if set_dll_directory:
+                    # PyInstaller's DLL directory is inherited by child processes;
+                    # llama.cpp must load its own/system MSVC runtime, not the
+                    # older runtime bundled for Python extensions in _MEIPASS.
+                    set_dll_directory(None)
+                try:
+                    self._process = subprocess.Popen(
+                        command,
+                        cwd=str(self.server_path.parent),
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                        creationflags=creationflags,
+                        env=environment,
+                    )
+                finally:
+                    if set_dll_directory:
+                        set_dll_directory(str(bundle_dir))
             except OSError as error:
                 raise RuntimeError("Impossible de lancer le serveur vision local.") from error
+            self._server_stderr_reader = threading.Thread(
+                target=self._capture_server_stderr,
+                args=(self._process.stderr,),
+                name="ocr-vision-server-log",
+                daemon=True,
+            )
+            self._server_stderr_reader.start()
             self._port = port
             base_url = f"http://127.0.0.1:{port}"
             deadline = time.monotonic() + 300
             while time.monotonic() < deadline:
                 if self._process.poll() is not None:
+                    exit_code = self._process.returncode
+                    if self._server_stderr_reader:
+                        self._server_stderr_reader.join(timeout=1)
+                    diagnostic = "\n".join(self._server_stderr).strip()[-3000:]
                     self._process = None
                     self._port = None
-                    raise RuntimeError("Le serveur vision local s’est arrêté au démarrage.")
+                    detail = f" Détails : {diagnostic}" if diagnostic else ""
+                    raise RuntimeError(
+                        f"Le serveur vision local s’est arrêté au démarrage (code {exit_code}).{detail}"
+                    )
                 for endpoint in ("/health", "/v1/models"):
                     try:
                         with urlopen(base_url + endpoint, timeout=1) as response:
@@ -329,6 +381,91 @@ class LocalVisionOCR:
         self._request_state.vision_used = True
         self._vision_error = ""
         return values
+
+    def classify_and_extract_fields(
+        self,
+        images: list[bytes],
+        ocr_text: str,
+        doc_types: list[dict],
+    ) -> dict[str, object]:
+        """Classify an image against user-defined types and map their fields semantically."""
+        if not self.vision_available or not images or not doc_types:
+            return {}
+
+        type_hints = [
+            {
+                "id": doc_type.get("id", ""),
+                "name": doc_type.get("name", ""),
+                "description": doc_type.get("description", ""),
+                "keywords": doc_type.get("keywords", []),
+                "fields": [
+                    {
+                        "id": field.get("id", ""),
+                        "name": field.get("name", ""),
+                        "aliases": field.get("aliases", []),
+                    }
+                    for field in doc_type.get("fields", [])
+                ],
+            }
+            for doc_type in doc_types
+        ]
+        prompt = (
+            "Analyse l’image et identifie le type de document le plus adapté parmi les types configurés. "
+            "Décide par le sens et le contexte, pas par égalité littérale avec un mot-clé : la casse, les accents, "
+            "les abréviations et les formulations proches peuvent varier. Pour les champs, associe le libellé visible "
+            "à la définition du champ même si les mots diffèrent légèrement (par exemple « Total TTC » correspond "
+            "à « Montant TTC »). Utilise le texte OCR local ci-dessous comme indice, en vérifiant les valeurs sur "
+            "l’image. Ne devine jamais. Si aucun type ne correspond, renvoie null et un objet fields vide. "
+            "Pour un champ de liste, résume les éléments visibles en une chaîne concise séparée par des points-virgules. "
+            "N’utilise que les identifiants des champs du type choisi. Retourne les valeurs comme chaînes ou null, "
+            "sans commentaire ni transcription complète. "
+            f"Types et champs configurés : {json.dumps(type_hints, ensure_ascii=False)}. "
+            f"Texte OCR local (peut contenir des erreurs) : {str(ocr_text or '')[:8000]}. "
+            'Format JSON attendu : {"document_type_id": "identifiant ou null", "fields": {"identifiant_champ": "valeur ou null"}}'
+        )
+        response = self._complete(images[:2], prompt, max_tokens=384, json_mode=True)
+        start, end = response.find("{"), response.rfind("}")
+        if start < 0 or end < start:
+            return {}
+        try:
+            parsed = json.loads(response[start:end + 1])
+        except json.JSONDecodeError:
+            return {}
+        if not isinstance(parsed, dict):
+            return {}
+
+        type_id = parsed.get("document_type_id")
+        doc_type = next((item for item in doc_types if item.get("id") == type_id), None)
+        if not doc_type:
+            return {"document_type_id": None, "fields": {}}
+
+        configured_fields = {str(field.get("id")): field for field in doc_type.get("fields", []) if field.get("id")}
+        raw_fields = parsed.get("fields")
+        values: dict[str, str] = {}
+        if isinstance(raw_fields, dict):
+            for field_id, raw_value in raw_fields.items():
+                if field_id not in configured_fields or raw_value is None:
+                    continue
+                if isinstance(raw_value, dict):
+                    raw_value = "; ".join(str(value) for value in raw_value.values() if value is not None)
+                elif isinstance(raw_value, list):
+                    parts = []
+                    for part in raw_value:
+                        if isinstance(part, dict):
+                            parts.append(" ".join(str(value) for value in part.values() if value is not None))
+                        elif part is not None:
+                            parts.append(str(part))
+                    raw_value = "; ".join(parts)
+                elif not isinstance(raw_value, str):
+                    raw_value = str(raw_value) if isinstance(raw_value, (int, float)) else ""
+                value = " ".join(raw_value.split()).strip()[:300]
+                if value and value.casefold() not in {"null", "unknown", "not found", "n/a"}:
+                    values[field_id] = value
+
+        self._request_state.engine = "Qwen3-VL local"
+        self._request_state.vision_used = True
+        self._vision_error = ""
+        return {"document_type_id": str(type_id), "fields": values}
 
     def close(self) -> None:
         with self._server_lock:

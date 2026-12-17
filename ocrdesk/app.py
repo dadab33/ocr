@@ -434,7 +434,7 @@ def create_server(host: str = "127.0.0.1", port: int = 0, data_dir: Path | None 
                     text, extraction_method = extract_document(filename, data, ocr if ocr.available else None)
                     if ocr.last_engine:
                         extraction_method += f" ({ocr.last_engine})"
-                    if not text.strip():
+                    if not text.strip() and not ocr.vision_operational:
                         raise ValueError("Aucun texte détecté. Vérifiez le fichier et les modèles OCR locaux.")
                     types = repository.get_types()
                     examples = repository.get_examples()
@@ -469,16 +469,66 @@ def create_server(host: str = "127.0.0.1", port: int = 0, data_dir: Path | None 
                     elif not doc_type and ocr.vision_operational:
                         try:
                             images = render_document_pages(filename, data, max_pages=2)
-                            vision_text = ocr.recognize_pages_with_vision(images) if images else ""
-                            if vision_text:
-                                vision_classification = classify(vision_text, types, examples)
-                                if vision_classification["category_id"]:
-                                    result = vision_classification
-                                    doc_type = next((item for item in types if item["id"] == result["category_id"]), None)
-                                    fields = extract_fields(vision_text, doc_type, examples) if doc_type else {}
-                                    _sanitize_cni_rule_fields(fields, doc_type)
-                                    text = f"{text}\n\n--- Transcription IA locale ---\n{vision_text}"[:500_000]
-                                    extraction_method += " + Qwen3-VL secours texte"
+                            visual_result = ocr.classify_and_extract_fields(images, text, types) if images else {}
+                            visual_type_id = visual_result.get("document_type_id")
+                            doc_type = next(
+                                (item for item in types if item["id"] == visual_type_id),
+                                None,
+                            )
+                            if doc_type:
+                                confidence = 0.55
+                                result = {
+                                    "category_id": doc_type["id"],
+                                    "name": doc_type["name"],
+                                    "confidence": confidence,
+                                    "candidates": [{
+                                        "id": doc_type["id"],
+                                        "name": doc_type["name"],
+                                        "confidence": confidence,
+                                        "keyword_matches": [],
+                                        "example_similarity": 0.0,
+                                    }],
+                                }
+                                fields = extract_fields(text, doc_type, examples) if text else {
+                                    field["id"]: {
+                                        "name": field["name"],
+                                        "value": "",
+                                        "required": bool(field.get("required", False)),
+                                        "confidence": 0.0,
+                                        "source": "",
+                                        "learned_aliases": [],
+                                    }
+                                    for field in doc_type.get("fields", [])
+                                }
+                                _sanitize_cni_rule_fields(fields, doc_type)
+                                ai_fields = visual_result.get("fields", {})
+                                if isinstance(ai_fields, dict):
+                                    _merge_vision_suggestions(fields, doc_type.get("fields", []), ai_fields)
+                                extraction_method += " + classification et extraction Qwen3-VL"
+                            else:
+                                vision_text = ocr.recognize_pages_with_vision(images) if images else ""
+                                if vision_text:
+                                    vision_classification = classify(vision_text, types, examples)
+                                    if vision_classification["category_id"]:
+                                        result = vision_classification
+                                        doc_type = next((item for item in types if item["id"] == result["category_id"]), None)
+                                        fields = extract_fields(vision_text, doc_type, examples) if doc_type else {}
+                                        _sanitize_cni_rule_fields(fields, doc_type)
+                                        direct_ai_fields = (
+                                            doc_type.get("fields", [])
+                                            if doc_type and doc_type["id"] == "carte-identite-fr"
+                                            else [
+                                                field for field in (doc_type or {}).get("fields", [])
+                                                if not fields.get(field["id"], {}).get("value")
+                                            ]
+                                        )
+                                        if direct_ai_fields and doc_type:
+                                            suggestions = ocr.extract_fields(images, doc_type, direct_ai_fields)
+                                            _merge_vision_suggestions(fields, direct_ai_fields, suggestions)
+                                            if suggestions:
+                                                extraction_method += " + Qwen3-VL extraction directe (OCR prioritaire)"
+                                        text = f"{text}\n\n--- Transcription IA locale ---\n{vision_text}"[:500_000]
+                                        extraction_method += " + Qwen3-VL secours texte"
                         except (RuntimeError, ValueError) as error:
                             vision_error = str(error)
                     document_id = uuid.uuid4().hex

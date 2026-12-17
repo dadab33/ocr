@@ -3,9 +3,11 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from urllib.request import Request, urlopen
 
 from ocrdesk.app import create_server
+from ocrdesk.core import classify
 
 
 class LocalServerTests(unittest.TestCase):
@@ -51,6 +53,145 @@ class LocalServerTests(unittest.TestCase):
                     server.shutdown()
                 server.server_close()
                 thread.join(timeout=3)
+
+    def test_vision_can_classify_cni_from_image_when_ocr_text_is_unmatched(self):
+        class FakeTesseract:
+            available = True
+            error = ""
+
+        class FakeVision:
+            available = True
+            vision_available = True
+            vision_operational = True
+            vision_message = ""
+            last_engine = ""
+
+            def __init__(self):
+                self.structured_extraction_called = False
+
+            def reset_request(self):
+                pass
+
+            def classify_and_extract_fields(self, _images, _ocr_text, _doc_types):
+                self.structured_extraction_called = True
+                return {"document_type_id": "carte-identite-fr", "fields": {"sexe": "F"}}
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as temporary:
+            vision = FakeVision()
+            with (
+                patch("ocrdesk.app.LocalTesseract", return_value=FakeTesseract()),
+                patch("ocrdesk.app.LocalVisionOCR", return_value=vision),
+                patch("ocrdesk.app.extract_document", return_value=("Texte OCR incomplet", "OCR local")),
+                patch("ocrdesk.app.render_document_pages", return_value=[b"synthetic image"]),
+            ):
+                server = create_server(data_dir=Path(temporary))
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                base = f"http://127.0.0.1:{server.server_port}"
+                try:
+                    boundary = "----OCRLocalVisionFallbackTest"
+                    body = (
+                        f"--{boundary}\r\n"
+                        'Content-Disposition: form-data; name="file"; filename="cni-test.png"\r\n'
+                        "Content-Type: image/png\r\n\r\n"
+                    ).encode() + b"synthetic image" + f"\r\n--{boundary}--\r\n".encode()
+                    request = Request(
+                        base + "/api/process",
+                        data=body,
+                        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+                        method="POST",
+                    )
+                    with urlopen(request, timeout=5) as response:
+                        result = json.loads(response.read())
+                    self.assertEqual(result["classification"]["category_id"], "carte-identite-fr")
+                    self.assertTrue(vision.structured_extraction_called)
+                    self.assertEqual(result["fields"]["sexe"]["value"], "F")
+                    self.assertEqual(result["fields"]["sexe"]["source"], "vision_ai")
+                finally:
+                    server.shutdown()
+                    server.server_close()
+                    thread.join(timeout=3)
+
+    def test_vision_matches_invoice_type_and_fields_semantically(self):
+        class FakeTesseract:
+            available = True
+            error = ""
+
+        class FakeVision:
+            available = True
+            vision_available = True
+            vision_operational = True
+            vision_message = ""
+            last_engine = ""
+
+            def reset_request(self):
+                pass
+
+            def classify_and_extract_fields(self, _images, ocr_text, doc_types):
+                self.ocr_text = ocr_text
+                self.doc_types = doc_types
+                return {
+                    "document_type_id": "facture",
+                    "fields": {"numero_de_la_facture": "0115126036378", "montant_ttc": "126.30 EUR"},
+                }
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as temporary:
+            vision = FakeVision()
+            invoice_type = {
+                "id": "facture",
+                "name": "Facture",
+                "description": "Facture fournisseur",
+                "keywords": ["Facture montant TTC et fournitures commandés"],
+                "threshold": 0.22,
+                "fields": [
+                    {"id": "numero_de_la_facture", "name": "Numéro de la facture", "strategy": "label", "aliases": []},
+                    {"id": "liste_matos", "name": "Liste du matériel acheté", "strategy": "label", "aliases": []},
+                    {"id": "montant_ttc", "name": "Montant TTC", "strategy": "label", "aliases": []},
+                ],
+            }
+            ocr_text = "FACTURE N° 0115126036378\nMONTANT TTC 126.30 EUR\nCOMMANDE FOURNITURES"
+            self.assertIsNone(classify(ocr_text, [invoice_type], []) ["category_id"])
+
+            with (
+                patch("ocrdesk.app.LocalTesseract", return_value=FakeTesseract()),
+                patch("ocrdesk.app.LocalVisionOCR", return_value=vision),
+                patch("ocrdesk.app.extract_document", return_value=(ocr_text, "Image OCR")),
+                patch("ocrdesk.app.render_document_pages", return_value=[b"synthetic invoice image"]),
+            ):
+                server = create_server(data_dir=Path(temporary))
+                server.repository.save_type(invoice_type)
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                base = f"http://127.0.0.1:{server.server_port}"
+                try:
+                    boundary = "----OCRLocalInvoiceVisionTest"
+                    body = (
+                        f"--{boundary}\r\n"
+                        'Content-Disposition: form-data; name="file"; filename="facture-test.png"\r\n'
+                        "Content-Type: image/png\r\n\r\n"
+                    ).encode() + b"synthetic invoice image" + f"\r\n--{boundary}--\r\n".encode()
+                    request = Request(
+                        base + "/api/process",
+                        data=body,
+                        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+                        method="POST",
+                    )
+                    with urlopen(request, timeout=5) as response:
+                        result = json.loads(response.read())
+                    self.assertEqual(result["classification"]["category_id"], "facture")
+                    self.assertEqual(result["fields"]["montant_ttc"]["value"], "126.30 EUR")
+                    self.assertEqual(result["fields"]["montant_ttc"]["source"], "vision_ai")
+                    self.assertIn("Facture montant TTC", vision.doc_types[-1]["keywords"][0])
+                finally:
+                    server.shutdown()
+                    server.server_close()
+                    thread.join(timeout=3)
 
 
 if __name__ == "__main__":
