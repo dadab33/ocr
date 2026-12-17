@@ -45,6 +45,17 @@ python main.py
 
 La génération doit se faire sous Windows. `build.ps1` ne télécharge rien : il vérifie les dépendances présentes et embarque les fichiers locaux. Il faut préparer au préalable `vendor\tesseract\` avec `tesseract.exe`, ses DLL et `tessdata\fra.traineddata` (les modèles `eng` et `osd` sont facultatifs). Vous pouvez aussi définir `TESSERACT_HOME` vers cette distribution. Dans l’espace de travail livré ici, Tesseract 5.5.3 et les modèles français/anglais sont déjà placés dans `vendor\tesseract\`. Les licences tierces sont conservées à côté des binaires et modèles.
 
+Sur un nouveau poste Windows connecté à Internet, le script `setup-workpc.ps1` automatise l’installation éventuelle de Python/Tesseract via winget, la préparation de `fra.traineddata`, l’installation des dépendances, les tests, le build et le téléchargement/vérification des poids Qwen ainsi que du moteur llama.cpp CPU. Comme ce dépôt GitHub est privé, il faut d’abord s’authentifier et le cloner :
+
+```powershell
+gh auth login --hostname github.com --web --git-protocol https
+gh repo clone dadab33/ocr
+Set-Location .\ocr
+.\setup-workpc.ps1
+```
+
+Le script s’arrête si `OCRLocal.exe` est déjà ouvert : fermez l’application puis relancez-le. Il produit `dist\OCRLocal.exe` et le sidecar complet dans `dist\ai\`.
+
 Pour une construction hors réseau, préparez à l’avance un dossier de wheels `wheelhouse\`, puis installez les outils depuis ce dossier local :
 
 ```powershell
