@@ -1,0 +1,94 @@
+# OCR Local
+
+Application Windows locale de reconnaissance et de classification documentaire. L’interface est une page web servie par l’EXE sur `127.0.0.1` ; aucun document n’est envoyé à un service distant. En option, un modèle vision local peut être fourni à côté de l’EXE.
+
+## État du prototype
+
+- Application locale avec dépôt de plusieurs fichiers, vérification/correction des résultats et exports CSV/JSON.
+- Fiches de document modifiables depuis l’onglet **Types & extraction** : mots-clés, expressions d’exclusion, champs, alias, stratégies et expressions régulières. Une fiche est disponible immédiatement, sans reconstruire l’EXE.
+- Premier profil **Carte d’identité française** avec les champs usuels configurés comme point de départ. Le recto et le verso peuvent être importés comme fichiers distincts.
+- Exemples corrigés enregistrés uniquement après action explicite. Le fichier d’origine n’est pas stocké ; le texte OCR et les valeurs corrigées sont conservés localement pour améliorer la similarité de classement et apprendre des alias de champs.
+- Exemples supprimables individuellement ou en bloc.
+
+## Formats
+
+- PDF avec texte incorporé ; PDF scannés via Tesseract local.
+- Images PNG, JPEG, TIFF, BMP et WEBP via Tesseract local.
+- DOCX, ODT, XLSX et PPTX : extraction locale du texte XML intégré.
+- TXT, MD, CSV, TSV, RTF, HTML et XML.
+
+Les anciens formats binaires Office `.doc`, les archives protégées par mot de passe, les documents endommagés et l’OCR d’images incorporées dans les documents Office ne sont pas pris en charge dans ce prototype. Limites d’import : 25 Mo et 80 pages par PDF.
+
+## Démarrer depuis les sources
+
+Python 3.11 ou plus récent est conseillé. PyMuPDF sert à lire et rendre les PDF ; Tesseract avec son modèle français `fra` est nécessaire pour les images et les PDF scannés.
+
+```powershell
+python -m pip install -r requirements.txt
+python main.py
+```
+
+L’application ouvre le navigateur sur une adresse `http://127.0.0.1:<port>/`. Pour choisir un dossier de données explicite :
+
+```powershell
+python main.py --data-dir "D:\OCRLocalData"
+```
+
+Sans Tesseract, les PDF texte, documents bureautiques et formats texte restent traitables ; l’application signale que l’OCR image/scan est indisponible. Pour sélectionner un Tesseract déjà installé :
+
+```powershell
+$env:TESSERACT_CMD = "C:\Program Files\Tesseract-OCR\tesseract.exe"
+python main.py
+```
+
+## Générer l’EXE Windows
+
+La génération doit se faire sous Windows. `build.ps1` ne télécharge rien : il vérifie les dépendances présentes et embarque les fichiers locaux. Il faut préparer au préalable `vendor\tesseract\` avec `tesseract.exe`, ses DLL et `tessdata\fra.traineddata` (les modèles `eng` et `osd` sont facultatifs). Vous pouvez aussi définir `TESSERACT_HOME` vers cette distribution. Dans l’espace de travail livré ici, Tesseract 5.5.3 et les modèles français/anglais sont déjà placés dans `vendor\tesseract\`. Les licences tierces sont conservées à côté des binaires et modèles.
+
+Pour une construction hors réseau, préparez à l’avance un dossier de wheels `wheelhouse\`, puis installez les outils depuis ce dossier local :
+
+```powershell
+python -m pip install --no-index --find-links .\wheelhouse -r requirements.txt
+.\build.ps1
+```
+
+Le résultat est `dist\OCRLocal.exe`. Tesseract et l’interface sont embarqués ; l’exécution ne requiert pas Internet.
+
+## IA vision locale optionnelle
+
+Les poids du modèle ne sont **pas** intégrés à `OCRLocal.exe`. Pour activer l’extraction IA directe, distribuez le dossier `dist\ai\` à côté de l’EXE :
+
+```text
+dist\
+  OCRLocal.exe
+  ai\
+    models\qwen3vl-2b\
+      Qwen3VL-2B-Instruct-Q4_K_M.gguf
+      mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf
+    llama\
+      runtime\
+        llama-server.exe
+        *.dll
+```
+
+Les poids Q4 GGUF proviennent de [Qwen3-VL-2B-Instruct sur Hugging Face](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF) (licence Apache-2.0) ; le moteur portable llama.cpp vient de ses [versions Windows](https://github.com/ggml-org/llama.cpp/releases). Le modèle n’est pas téléchargé au démarrage : `OCRLocal.exe` cherche uniquement les fichiers locaux ci-dessus, démarre `llama-server` lié à `127.0.0.1`, puis l’arrête à la fermeture. Si les fichiers du modèle sont absents ou si l’inférence échoue, l’application retombe sur Tesseract. `OCR_LOCAL_AI_DIR` permet de choisir un autre dossier `ai` pour les essais depuis les sources.
+
+Le traitement rapide commence par Tesseract. Pour une CNI, Qwen3-VL reçoit ensuite les pages rendues à résolution adaptée au CPU et renvoie directement les champs selon un schéma JSON ; pour les autres types, il complète les champs manquants. Les dates MRZ vérifiées restent prioritaires. Les valeurs plausibles extraites par les règles sont conservées en cas de désaccord ; les fragments manifestes d’étiquettes ou de champs voisins sont écartés et peuvent être remplacés par une suggestion IA. Toute valeur IA reste à vérifier et n’est pas enregistrée comme exemple sans action explicite. Le premier démarrage peut prendre plusieurs minutes sur un CPU ancien ; l’interface l’indique pendant l’analyse. Le modèle peut encore se tromper.
+
+Cette intégration utilise l’extraction visuelle directe de Qwen3-VL ; elle n’embarque pas de pipeline séparé de détection de mise en page. Elle améliore l’extraction des champs, mais ne garantit pas chaque carte ni chaque qualité de scan.
+
+## Configuration et données locales
+
+Par défaut, les données se trouvent dans `%LOCALAPPDATA%\OCRLocal` (Windows). `OCR_LOCAL_DATA_DIR` ou `--data-dir` permet de changer ce répertoire. Les fichiers `document_types.json` et `training_examples.json` sont modifiables/sauvegardables comme des données locales ordinaires.
+
+Les exemples d’apprentissage peuvent inclure des informations personnelles, notamment pour des pièces d’identité. Ils restent sur le disque local et sont supprimables depuis l’onglet dédié ou en effaçant le fichier `training_examples.json` après fermeture de l’application. Les documents originaux et les résultats de traitement ne sont pas persistés par le serveur.
+
+## Comment fonctionne l’apprentissage
+
+Le prototype combine des règles explicables (mots-clés, exclusions, expressions régulières, alias de champs), une similarité lexicale locale et, si les poids sont présents, un modèle vision local de secours. Les résultats restent à vérifier, en particulier les suggestions générées par l’IA. Les exemples corrigés ne sont enregistrés qu’après action explicite.
+
+## Tests
+
+```powershell
+python -m unittest discover -s tests -v
+```

@@ -1,0 +1,24 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+build/
+dist/
+*.spec
+vendor/
+wheelhouse/
+
+# Local identity-card scans and screenshots can contain personal information.
+*.pdf
+*.png
+*.jpg
+*.jpeg
+*.tif
+*.tiff
+*.bmp
+*.webp
+
+# Local credentials and runtime data.
+.env
+.env.*
+*.log

@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>OCR Local</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#traiter" aria-label="OCR Local, accueil">
+      <span class="brand-mark">O</span>
+      <span>OCR <strong>Local</strong><small>documents, sans cloud</small></span>
+    </a>
+    <div class="header-actions"><div class="privacy-pill"><span class="pulse"></span> Traitement sur cet ordinateur</div><button id="quit-app" class="text-button">Quitter l’application</button></div>
+  </header>
+
+  <main class="shell">
+    <section class="intro">
+      <div class="eyebrow">ASSISTANT DOCUMENTAIRE HORS LIGNE</div>
+      <h1>Vos documents, <span>en clair.</span></h1>
+      <p>Importez un document, vérifiez les informations extraites, puis enrichissez vos fiches sans écrire de code.</p>
+      <div class="status-line" id="runtime-status" aria-live="polite">Vérification des composants locaux…</div>
+    </section>
+
+    <nav class="tabs" aria-label="Navigation principale">
+      <button class="tab active" data-panel="traiter">Traiter un document</button>
+      <button class="tab" data-panel="types">Types & extraction</button>
+      <button class="tab" data-panel="apprentissage">Exemples locaux <span id="example-count" class="count-badge">0</span></button>
+    </nav>
+
+    <section class="panel active" id="panel-traiter">
+      <div class="section-heading">
+        <div><div class="eyebrow">01 — IMPORT</div><h2>Analyser des documents</h2></div>
+        <span class="muted">Plusieurs fichiers à la fois</span>
+      </div>
+      <form id="upload-form" class="upload-box">
+        <input id="file-input" type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp,.docx,.odt,.xlsx,.pptx,.txt,.md,.csv,.tsv,.rtf,.html,.htm,.xml" hidden>
+        <div class="upload-icon" aria-hidden="true">↑</div>
+        <strong>Déposez vos fichiers ici</strong>
+        <span>ou choisissez-les sur votre ordinateur</span>
+        <button type="button" class="button button-secondary" id="choose-files">Choisir des fichiers</button>
+        <small>PDF, images, DOCX, ODT, XLSX, PPTX et fichiers texte · 25 Mo max. par fichier</small>
+      </form>
+      <div id="upload-progress" class="progress-note" aria-live="polite"></div>
+      <div id="export-toolbar" class="export-toolbar hidden"><span>Résultats affichés</span><div><button id="export-csv" class="button button-secondary button-small">Exporter en CSV</button><button id="export-json" class="button button-secondary button-small">Exporter en JSON</button></div></div>
+      <div id="results" class="results-list"></div>
+    </section>
+
+    <section class="panel" id="panel-types">
+      <div class="section-heading">
+        <div><div class="eyebrow">02 — CONFIGURATION SANS CODE</div><h2>Ajouter un type de document</h2></div>
+        <span class="muted">Les fiches sont stockées localement</span>
+      </div>
+      <div class="types-layout">
+        <form id="type-form" class="card editor-card">
+          <div class="form-title-row"><h3 id="type-form-title">Nouvelle fiche</h3><button type="button" class="text-button hidden" id="cancel-edit">Annuler la modification</button></div>
+          <input type="hidden" id="type-id">
+          <label class="field-label" for="type-name">Nom du type</label>
+          <input id="type-name" class="text-input" required maxlength="100" placeholder="Ex. : facture fournisseur">
+          <label class="field-label" for="type-description">Description <span class="optional">(facultatif)</span></label>
+          <input id="type-description" class="text-input" maxlength="500" placeholder="Aide-mémoire pour cette fiche">
+          <label class="field-label" for="type-keywords">Mots ou expressions indicatifs</label>
+          <textarea id="type-keywords" class="text-input" rows="3" placeholder="Un par ligne ou séparé par des virgules — ex. : facture, montant TTC"></textarea>
+          <label class="field-label" for="type-excludes">Expressions qui excluent ce type <span class="optional">(facultatif)</span></label>
+          <textarea id="type-excludes" class="text-input" rows="2" placeholder="Ex. : spécimen, brouillon"></textarea>
+          <div class="field-heading"><div><h4>Champs à extraire</h4><p>Ajoutez des champs et leurs libellés possibles.</p></div><button type="button" class="button button-secondary button-small" id="add-field">+ Ajouter un champ</button></div>
+          <div id="field-rows" class="field-rows"></div>
+          <details class="advanced-box"><summary>Réglage avancé — seuil de détection</summary><label class="field-label" for="type-threshold">Confiance minimale <span id="threshold-value">0.22</span></label><input id="type-threshold" type="range" min="0.05" max="0.85" step="0.01" value="0.22"></details>
+          <div id="type-error" class="error-message" role="alert"></div>
+          <button type="submit" class="button button-primary full-width" id="save-type">Enregistrer la fiche</button>
+          <p class="fine-print">Les expressions régulières se configurent champ par champ dans les options avancées du champ.</p>
+        </form>
+
+        <div class="card catalog-card">
+          <div class="catalog-head"><div><h3>Fiches disponibles</h3><p>Modifiables et utilisables sans reconstruire l’application.</p></div><span class="catalog-total" id="type-count">0</span></div>
+          <div id="type-list" class="type-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="panel-apprentissage">
+      <div class="section-heading">
+        <div><div class="eyebrow">03 — APPRENTISSAGE LOCAL</div><h2>Exemples corrigés</h2></div>
+        <button id="clear-examples" class="button button-danger button-small">Effacer tous les exemples</button>
+      </div>
+      <div class="notice notice-warm"><strong>Vous gardez le contrôle.</strong> Un document n’est conservé comme exemple que si vous le demandez sur sa fiche de résultat. Seul le texte OCR corrigé est stocké, pas le fichier original. Les exemples peuvent contenir des données personnelles ; ils restent dans le dossier local affiché ci-dessous.</div>
+      <div id="data-location" class="data-location"></div>
+      <div id="examples-list" class="example-list"></div>
+      <div id="no-examples" class="empty-state"><span class="empty-icon">✳</span><strong>Pas encore d’exemple</strong><p>Corrigez un résultat puis choisissez « Enregistrer comme exemple » pour améliorer la reconnaissance sur cet ordinateur.</p></div>
+    </section>
+
+    <footer class="footer"><span>OCR Local · aucun compte, aucune télémétrie, aucun service distant</span><span id="footer-ocr">Moteur OCR : vérification…</span></footer>
+  </main>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
