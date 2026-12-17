@@ -36,10 +36,12 @@ $projectorSha256 = "F9A68FABBA69C3B81E153367B2C7521030B0FA8BB0DE400C9599C8E6725F
 $runtimeUrl = "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-win-cpu-x64.zip"
 $runtimeBytes = 27446602L
 $runtimeSha256 = "6DDC1B22F4D41C191097CB1474E6CCC64D76F006C2B178CB04C61E64CDDC103F"
-$releaseExeBytes = 224217842L
-$releaseExeSha256 = "25060306B8F7FF876B73AE9B4619AAC2DB078C7F935A7748EDBEC1C3A4F7EBF6"
-$previousReleaseExeBytes = 224205884L
-$previousReleaseExeSha256 = "B85C0BCC7A9BB27E7F9C02B349F726CE0AC3F0B45BBF763CF9A1DE32983D19F7"
+$releaseExeBytes = 224220674L
+$releaseExeSha256 = "0B1292F77E1679723A8D22A09260B77E0468A8C64401FF570C5F549A64A957C1"
+$previousReleases = @{
+    "v0.1.1" = @{ Bytes = 224217842L; Sha256 = "25060306B8F7FF876B73AE9B4619AAC2DB078C7F935A7748EDBEC1C3A4F7EBF6" }
+    "v0.1.0" = @{ Bytes = 224205884L; Sha256 = "B85C0BCC7A9BB27E7F9C02B349F726CE0AC3F0B45BBF763CF9A1DE32983D19F7" }
+}
 
 function Test-ProcessAtPath([string]$Name, [string]$Path) {
     $fullPath = [IO.Path]::GetFullPath($Path)
@@ -97,12 +99,12 @@ function Download-Exe([string]$Path, [string]$DirectUrl, [string]$DirectSha256) 
             $downloadUrl = "https://github.com/$Repository/releases/download/$escapedTag/OCRLocal.exe"
         }
 
-        if (-not $expectedHash -and ($ReleaseTag -eq "latest" -or $ReleaseTag -eq "v0.1.1")) {
+        if (-not $expectedHash -and ($ReleaseTag -eq "latest" -or $ReleaseTag -eq "v0.1.2")) {
             $expectedBytes = $releaseExeBytes
             $expectedHash = $releaseExeSha256
-        } elseif (-not $expectedHash -and $ReleaseTag -eq "v0.1.0") {
-            $expectedBytes = $previousReleaseExeBytes
-            $expectedHash = $previousReleaseExeSha256
+        } elseif (-not $expectedHash -and $previousReleases.ContainsKey($ReleaseTag)) {
+            $expectedBytes = $previousReleases[$ReleaseTag].Bytes
+            $expectedHash = $previousReleases[$ReleaseTag].Sha256
         }
     }
 

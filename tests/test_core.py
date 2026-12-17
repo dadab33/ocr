@@ -45,6 +45,13 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(result["category_id"], "carte-identite-fr")
         self.assertGreaterEqual(result["confidence"], 0.22)
 
+    def test_type_name_and_word_order_are_used_even_without_configured_keywords(self):
+        birth = {"id": "acte-de-naissance", "name": "Acte de naissance", "keywords": [], "exclude_keywords": [], "threshold": 0.22, "fields": []}
+        text = "COMMUNE DE BORDEAUX\nCOPIE INTEGRALE D'ACTE DE NAISSANCE\nNé le 4 mai 1990 à Bordeaux"
+        self.assertEqual(classify(text, default_types() + [birth], [])["category_id"], "acte-de-naissance")
+        sentence = {"id": "acte", "name": "Acte", "keywords": ["naissance de l'enfant acte"], "exclude_keywords": [], "threshold": 0.22, "fields": []}
+        self.assertEqual(classify(text, [sentence], [])["category_id"], "acte")
+
     def test_unknown_document_is_not_forced_into_a_type(self):
         result = classify("Menu du jour\nSoupe et café", default_types(), [])
         self.assertIsNone(result["category_id"])

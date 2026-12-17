@@ -202,7 +202,7 @@ class LocalServerTests(unittest.TestCase):
             vision = FakeVision()
             invoice_type = {
                 "id": "facture",
-                "name": "Facture",
+                "name": "Pièce comptable",
                 "description": "Facture fournisseur",
                 "keywords": ["Facture montant TTC et fournitures commandés"],
                 "threshold": 0.22,

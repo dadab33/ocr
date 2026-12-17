@@ -252,17 +252,30 @@ def _cosine(left: set[str], right: set[str]) -> float:
     return len(left & right) / ((len(left) * len(right)) ** 0.5)
 
 
+def _keyword_in_text(term: str, normalized_text: str, document_words: set[str]) -> bool:
+    """Exact phrase, or every significant word of a multi-word term present anywhere in the text."""
+    key = normalize(term)
+    if not key:
+        return False
+    if f" {key} " in normalized_text:
+        return True
+    words = [word for word in key.split() if len(word) > 1 and word not in STOP_WORDS]
+    return len(words) >= 2 and all(word in document_words for word in words)
+
+
 def classify(text: str, types: list[dict[str, Any]], examples: list[dict[str, Any]]) -> dict[str, Any]:
     normalized_text = f" {normalize(text)} "
     document_tokens = _tokens(text)
+    document_words = set(normalized_text.split())
     results: list[dict[str, Any]] = []
     for doc_type in types:
         excludes = [normalize(term) for term in doc_type.get("exclude_keywords", []) if normalize(term)]
         excluded = any(f" {term} " in normalized_text for term in excludes)
-        keyword_matches = [
-            term for term in doc_type.get("keywords", [])
-            if normalize(term) and f" {normalize(term)} " in normalized_text
-        ]
+        configured_keywords = list(doc_type.get("keywords", []))
+        type_name = str(doc_type.get("name", ""))
+        if normalize(type_name) and normalize(type_name) not in {normalize(term) for term in configured_keywords}:
+            configured_keywords.append(type_name)
+        keyword_matches = [term for term in configured_keywords if _keyword_in_text(term, normalized_text, document_words)]
         rule_score = min(0.95, 0.15 + 0.17 * len(keyword_matches)) if keyword_matches else 0.0
         example_scores = [
             _cosine(document_tokens, _tokens(item.get("text", "")))

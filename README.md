@@ -90,12 +90,12 @@ Cette intégration utilise l’extraction visuelle directe de Qwen3-VL ; elle n�
 
 ## Déployer sans installer Python ni Tesseract
 
-`setup-workpc.ps1` (alias direct de `deploy-workpc.ps1`) télécharge l’EXE précompilé depuis l’URL publique de la GitHub Release et prépare à côté le sidecar Qwen3-VL et le moteur llama.cpp CPU. Il vérifie le SHA-256 de l’EXE de la Release v0.1.1 (et reste compatible avec v0.1.0), des modèles et du moteur. Il n’utilise ni winget ni Python et ne modifie ni le registre ni le `PATH` système. Tesseract et l’interface sont déjà embarqués dans l’EXE. **C’est le script à utiliser sur un PC cible sans installation.**
+`setup-workpc.ps1` (alias direct de `deploy-workpc.ps1`) télécharge l’EXE précompilé depuis l’URL publique de la GitHub Release et prépare à côté le sidecar Qwen3-VL et le moteur llama.cpp CPU. Il vérifie le SHA-256 de l’EXE de la Release v0.1.2 (et reste compatible avec v0.1.0 et v0.1.1), des modèles et du moteur. Il n’utilise ni winget ni Python et ne modifie ni le registre ni le `PATH` système. Tesseract et l’interface sont déjà embarqués dans l’EXE. **C’est le script à utiliser sur un PC cible sans installation.**
 
 Télécharge l’asset `OCRLocal-deploy-scripts-public.zip` depuis la Release, décompresse-le, puis lance sur le PC cible :
 
 ```powershell
-.\setup-workpc.ps1 -ReleaseTag "v0.1.1" -Destination "$env:LOCALAPPDATA\Programs\OCRLocal"
+.\setup-workpc.ps1 -ReleaseTag "v0.1.2" -Destination "$env:LOCALAPPDATA\Programs\OCRLocal"
 ```
 
 Le dossier déployé contient `OCRLocal.exe` et le dossier `ai\` complet ; garde-les ensemble. Si l’EXE est hébergé ailleurs, passe une URL HTTPS avec `-ExeUrl` (et éventuellement `-ExeSha256`). Les types personnalisés ne sont pas dans l’EXE : la fiche **Facture** reste dans `%LOCALAPPDATA%\OCRLocal\document_types.json` sur le PC où elle a été créée. Les exemples d’apprentissage locaux ne sont pas copiés par ce script.
