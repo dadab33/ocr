@@ -22,7 +22,7 @@ import webbrowser
 
 from .core import LocalRepository, classify, extract_fields, slugify, _extract_date, normalize
 from .formats import extract_document, render_document_pages
-from .vision import LocalVisionOCR
+from .vision import AI_DOWNLOAD_BYTES, LocalVisionOCR
 
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
@@ -311,8 +311,33 @@ def create_server(host: str = "127.0.0.1", port: int = 0, data_dir: Path | None 
     if host not in {"127.0.0.1", "localhost"}:
         raise ValueError("Pour préserver le mode local, le serveur doit écouter sur la boucle locale.")
     repository = LocalRepository(data_dir or default_data_dir())
-    ocr = LocalVisionOCR(LocalTesseract())
+    ocr = LocalVisionOCR(LocalTesseract(), user_data_dir=repository.data_dir)
     web_root = resource_path("web")
+    ai_setup_state = {"busy": False, "progress": 0.0, "stage": "", "error": ""}
+    ai_setup_lock = threading.Lock()
+
+    def public_ai_status() -> dict:
+        with ai_setup_lock:
+            state = dict(ai_setup_state)
+        state.update({
+            "installed": ocr.vision_available,
+            "running": bool(getattr(ocr, "server_running", False)),
+            "total_bytes": AI_DOWNLOAD_BYTES,
+        })
+        return state
+
+    def run_ai_setup() -> None:
+        def update_progress(progress: float, stage: str) -> None:
+            with ai_setup_lock:
+                ai_setup_state.update(progress=progress, stage=stage)
+
+        try:
+            ocr.install_and_start(update_progress)
+            with ai_setup_lock:
+                ai_setup_state.update(busy=False, progress=1.0, stage="Modèle IA téléchargé, vérifié et lancé sur cet ordinateur.", error="")
+        except Exception as error:
+            with ai_setup_lock:
+                ai_setup_state.update(busy=False, stage="Le téléchargement ou le démarrage du modèle a échoué.", error=str(error))
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "OCRLocal/0.1"
@@ -407,6 +432,9 @@ def create_server(host: str = "127.0.0.1", port: int = 0, data_dir: Path | None 
                     "training_examples": len(repository.get_examples()),
                     "data_dir": str(repository.data_dir),
                 })
+                return
+            elif path == "/api/ai/status":
+                self._json(200, public_ai_status())
                 return
             else:
                 self._not_found()
@@ -541,6 +569,27 @@ def create_server(host: str = "127.0.0.1", port: int = 0, data_dir: Path | None 
                         "fields": fields,
                         "vision_message": vision_error,
                     })
+                    return
+                if path == "/api/ai/setup":
+                    with ai_setup_lock:
+                        if ai_setup_state["busy"]:
+                            already_busy = True
+                            already_running = False
+                        elif bool(getattr(ocr, "server_running", False)):
+                            already_busy = False
+                            already_running = True
+                        else:
+                            already_busy = False
+                            already_running = False
+                            ai_setup_state.update(busy=True, progress=0.0, stage="Préparation du modèle IA…", error="")
+                    if already_busy:
+                        self._json(202, public_ai_status())
+                        return
+                    if already_running:
+                        self._json(200, public_ai_status())
+                        return
+                    threading.Thread(target=run_ai_setup, name="ocr-ai-setup", daemon=True).start()
+                    self._json(202, public_ai_status())
                     return
                 if path == "/api/types":
                     value = self._json_body()

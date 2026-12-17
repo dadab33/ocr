@@ -1,6 +1,6 @@
 "use strict";
 
-const state = { types: [], examples: [], status: null, toastTimer: null };
+const state = { types: [], examples: [], status: null, aiStatus: null, toastTimer: null };
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 
@@ -292,6 +292,65 @@ async function initStatus() {
   }
 }
 
+function renderAiStatus(status) {
+  state.aiStatus = status;
+  const title = $("#ai-manager-title");
+  const message = $("#ai-manager-message");
+  const button = $("#ai-setup");
+  const progressTrack = $("#ai-progress-track");
+  const progressBar = $("#ai-progress-bar");
+  const progress = Math.max(0, Math.min(100, Math.round((status.progress || 0) * 100)));
+
+  title.textContent = status.busy ? "Préparation de l’IA locale…" : status.running ? "IA locale lancée" : status.installed ? "Modèle IA installé" : "IA vision locale (facultative)";
+  message.textContent = status.error || status.stage || (status.installed
+    ? "Le modèle est présent sur cet ordinateur. Vous pouvez le lancer à tout moment."
+    : "Téléchargez les composants (environ 1,6 Go) puis lancez le modèle. Une connexion Internet est nécessaire uniquement pour cette étape.");
+  message.classList.toggle("ai-error", Boolean(status.error));
+  progressTrack.classList.toggle("hidden", !status.busy);
+  progressBar.style.width = `${progress}%`;
+  progressTrack.setAttribute("aria-valuenow", String(progress));
+  button.disabled = Boolean(status.busy || status.running);
+  button.textContent = status.busy ? `Préparation… ${progress}%` : status.running ? "IA lancée" : status.installed ? "Lancer le modèle IA" : "Télécharger et lancer l’IA";
+}
+
+async function refreshAiStatus() {
+  try {
+    const status = await request("/api/ai/status");
+    renderAiStatus(status);
+    return status;
+  } catch (error) {
+    $("#ai-manager-message").textContent = `État du modèle indisponible : ${error.message}`;
+    $("#ai-manager-message").classList.add("ai-error");
+    $("#ai-setup").disabled = true;
+    return null;
+  }
+}
+
+async function monitorAiSetup() {
+  let status = state.aiStatus;
+  while (status?.busy) {
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    status = await request("/api/ai/status");
+    renderAiStatus(status);
+  }
+  if (status?.error) notify(status.error, true);
+  else if (status?.running) notify("Le modèle IA local est lancé et prêt.");
+}
+
+async function setupAi() {
+  const status = state.aiStatus;
+  if (!status?.installed && !confirm("Le modèle IA et son moteur nécessitent environ 1,6 Go d’espace disque et une connexion Internet. Les fichiers seront téléchargés depuis leurs sources officielles et vérifiés par SHA-256. Continuer ?")) return;
+  $("#ai-setup").disabled = true;
+  try {
+    const response = await request("/api/ai/setup", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    renderAiStatus(response);
+    await monitorAiSetup();
+  } catch (error) {
+    await refreshAiStatus();
+    notify(error.message, true);
+  }
+}
+
 function setupEvents() {
   $$(".tab").forEach((tab) => tab.addEventListener("click", () => showPanel(tab.dataset.panel)));
   $("#choose-files").addEventListener("click", () => $("#file-input").click());
@@ -325,6 +384,7 @@ function setupEvents() {
   });
   $("#export-csv").addEventListener("click", exportCsv);
   $("#export-json").addEventListener("click", exportJson);
+  $("#ai-setup").addEventListener("click", setupAi);
   $("#quit-app").addEventListener("click", async () => {
     if (!confirm("Fermer OCR Local ? Les données d’apprentissage déjà enregistrées sont conservées.")) return;
     try {
@@ -361,6 +421,11 @@ async function handleFiles(files) {
 
 document.addEventListener("DOMContentLoaded", async () => {
   setupEvents();
-  await Promise.all([initStatus(), refreshAll().catch((error) => notify(error.message, true))]);
+  const [, , aiStatus] = await Promise.all([
+    initStatus(),
+    refreshAll().catch((error) => notify(error.message, true)),
+    refreshAiStatus(),
+  ]);
+  if (aiStatus?.busy) monitorAiSetup().catch((error) => notify(error.message, true));
   addFieldRow();
 });

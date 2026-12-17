@@ -67,7 +67,7 @@ Le résultat est `dist\OCRLocal.exe`. Tesseract et l’interface sont embarqués
 
 ## IA vision locale optionnelle
 
-Les poids du modèle ne sont **pas** intégrés à `OCRLocal.exe`. Pour activer l’extraction IA directe, distribuez le dossier `dist\ai\` à côté de l’EXE :
+Les poids du modèle ne sont **pas** intégrés à `OCRLocal.exe`. Vous pouvez soit distribuer le dossier `dist\ai\` à côté de l’EXE, soit cliquer sur **Télécharger et lancer l’IA** dans l’interface :
 
 ```text
 dist\
@@ -82,7 +82,7 @@ dist\
         *.dll
 ```
 
-Les poids Q4 GGUF proviennent de [Qwen3-VL-2B-Instruct sur Hugging Face](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF) (licence Apache-2.0) ; le moteur portable llama.cpp vient de ses [versions Windows](https://github.com/ggml-org/llama.cpp/releases). Le modèle n’est pas téléchargé au démarrage : `OCRLocal.exe` cherche uniquement les fichiers locaux ci-dessus, démarre `llama-server` lié à `127.0.0.1`, puis l’arrête à la fermeture. Si les fichiers du modèle sont absents ou si l’inférence échoue, l’application retombe sur Tesseract. `OCR_LOCAL_AI_DIR` permet de choisir un autre dossier `ai` pour les essais depuis les sources.
+Les poids Q4 GGUF proviennent de [Qwen3-VL-2B-Instruct sur Hugging Face](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF) (licence Apache-2.0) ; le moteur portable llama.cpp vient de ses [versions Windows](https://github.com/ggml-org/llama.cpp/releases). Le bouton de l’interface télécharge les fichiers manquants (environ 1,6 Go), vérifie leur taille et leur SHA-256, puis lance le modèle local. Les téléchargements interrompus peuvent être repris en cliquant de nouveau. Les fichiers sont placés à côté de l’EXE lorsque c’est possible, sinon dans le dossier utilisateur de l’application. Le modèle n’est jamais téléchargé automatiquement : `llama-server` écoute uniquement sur `127.0.0.1` et s’arrête à la fermeture. Si les fichiers du modèle sont absents ou si l’inférence échoue, l’application retombe sur Tesseract. `OCR_LOCAL_AI_DIR` permet de choisir un autre dossier `ai` pour les essais depuis les sources.
 
 Le traitement rapide commence par Tesseract. Pour une CNI, Qwen3-VL reçoit ensuite les pages rendues à résolution adaptée au CPU et renvoie directement les champs selon un schéma JSON ; pour les autres types, il complète les champs manquants. Les dates MRZ vérifiées restent prioritaires. Les valeurs plausibles extraites par les règles sont conservées en cas de désaccord ; les fragments manifestes d’étiquettes ou de champs voisins sont écartés et peuvent être remplacés par une suggestion IA. Toute valeur IA reste à vérifier et n’est pas enregistrée comme exemple sans action explicite. Le premier démarrage peut prendre plusieurs minutes sur un CPU ancien ; l’interface l’indique pendant l’analyse. Le modèle peut encore se tromper.
 
@@ -90,12 +90,12 @@ Cette intégration utilise l’extraction visuelle directe de Qwen3-VL ; elle n�
 
 ## Déployer sans installer Python ni Tesseract
 
-`setup-workpc.ps1` (alias direct de `deploy-workpc.ps1`) télécharge l’EXE précompilé depuis l’URL publique de la GitHub Release et prépare à côté le sidecar Qwen3-VL et le moteur llama.cpp CPU. Il vérifie le SHA-256 de la Release v0.1.0, les modèles et le moteur. Il n’utilise ni winget ni Python et ne modifie ni le registre ni le `PATH` système. Tesseract et l’interface sont déjà embarqués dans l’EXE. **C’est le script à utiliser sur un PC cible sans installation.**
+`setup-workpc.ps1` (alias direct de `deploy-workpc.ps1`) télécharge l’EXE précompilé depuis l’URL publique de la GitHub Release et prépare à côté le sidecar Qwen3-VL et le moteur llama.cpp CPU. Il vérifie le SHA-256 de l’EXE de la Release v0.1.1 (et reste compatible avec v0.1.0), des modèles et du moteur. Il n’utilise ni winget ni Python et ne modifie ni le registre ni le `PATH` système. Tesseract et l’interface sont déjà embarqués dans l’EXE. **C’est le script à utiliser sur un PC cible sans installation.**
 
-Télécharge l’asset `OCRLocal-deploy-scripts.zip` depuis la Release, décompresse-le, puis lance sur le PC cible :
+Télécharge l’asset `OCRLocal-deploy-scripts-public.zip` depuis la Release, décompresse-le, puis lance sur le PC cible :
 
 ```powershell
-.\setup-workpc.ps1 -ReleaseTag "v0.1.0" -Destination "$env:LOCALAPPDATA\Programs\OCRLocal"
+.\setup-workpc.ps1 -ReleaseTag "v0.1.1" -Destination "$env:LOCALAPPDATA\Programs\OCRLocal"
 ```
 
 Le dossier déployé contient `OCRLocal.exe` et le dossier `ai\` complet ; garde-les ensemble. Si l’EXE est hébergé ailleurs, passe une URL HTTPS avec `-ExeUrl` (et éventuellement `-ExeSha256`). Les types personnalisés ne sont pas dans l’EXE : la fiche **Facture** reste dans `%LOCALAPPDATA%\OCRLocal\document_types.json` sur le PC où elle a été créée. Les exemples d’apprentissage locaux ne sont pas copiés par ce script.

@@ -23,6 +23,14 @@
       <h1>Vos documents, <span>en clair.</span></h1>
       <p>Importez un document, vérifiez les informations extraites, puis enrichissez vos fiches sans écrire de code.</p>
       <div class="status-line" id="runtime-status" aria-live="polite">Vérification des composants locaux…</div>
+      <div class="ai-manager" id="ai-manager">
+        <div class="ai-manager-copy">
+          <strong id="ai-manager-title">IA vision locale</strong>
+          <span id="ai-manager-message">Le modèle est facultatif. Le téléchargement nécessite Internet et environ 1,6 Go d’espace disque.</span>
+          <div class="ai-progress-track hidden" id="ai-progress-track" role="progressbar" aria-label="Progression du modèle IA" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="ai-progress-bar" id="ai-progress-bar"></div></div>
+        </div>
+        <button id="ai-setup" class="button button-secondary" type="button">Télécharger et lancer l’IA</button>
+      </div>
     </section>
 
     <nav class="tabs" aria-label="Navigation principale">

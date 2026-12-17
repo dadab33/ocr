@@ -4,21 +4,35 @@ from __future__ import annotations
 
 import base64
 from collections import deque
+import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+import zipfile
 
 
 MODEL_NAME = "Qwen3-VL-2B-Instruct"
 MODEL_FILE = "Qwen3VL-2B-Instruct-Q4_K_M.gguf"
 PROJECTOR_FILE = "mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf"
+MODEL_BASE_URL = "https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF/resolve/main"
+MODEL_BYTES = 1107409952
+MODEL_SHA256 = "089D75C52F4B7FFC56BA998FFC50AAE89FCAFC755F9E7208AACCA281DCA6C2AE"
+PROJECTOR_BYTES = 445053216
+PROJECTOR_SHA256 = "F9A68FABBA69C3B81E153367B2C7521030B0FA8BB0DE400C9599C8E6725F9C82"
+LLAMA_URL = "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-win-cpu-x64.zip"
+LLAMA_BYTES = 27446602
+LLAMA_SHA256 = "6DDC1B22F4D41C191097CB1474E6CCC64D76F006C2B178CB04C61E64CDDC103F"
+LLAMA_BUILD = "build 13368"
+AI_DOWNLOAD_BYTES = MODEL_BYTES + PROJECTOR_BYTES + LLAMA_BYTES
 CNI_JSON_KEYS = {
     "nom": "last_name",
     "prenoms": "first_names",
@@ -40,14 +54,20 @@ def application_dir() -> Path:
 class LocalVisionOCR:
     """Use local Qwen3-VL for structured extraction, with Tesseract as the fast path."""
 
-    def __init__(self, fallback):
+    def __init__(self, fallback, user_data_dir: Path | None = None):
         self.fallback = fallback
+        self.user_data_dir = Path(user_data_dir).expanduser().resolve() if user_data_dir else None
+        self._ai_location_file = self.user_data_dir / "ai-directory.txt" if self.user_data_dir else None
         configured_dir = os.environ.get("OCR_LOCAL_AI_DIR")
-        self.ai_dir = Path(configured_dir).expanduser().resolve() if configured_dir else application_dir() / "ai"
-        self.model_dir = self.ai_dir / "models" / "qwen3vl-2b"
-        self.model_path = self.model_dir / MODEL_FILE
-        self.projector_path = self.model_dir / PROJECTOR_FILE
-        self.server_path = self.ai_dir / "llama" / "runtime" / ("llama-server.exe" if os.name == "nt" else "llama-server")
+        app_ai_dir = application_dir() / "ai"
+        if configured_dir:
+            initial_ai_dir = Path(configured_dir).expanduser().resolve()
+        else:
+            marker_ai_dir = self._read_saved_ai_dir()
+            initial_ai_dir = app_ai_dir if self._contains_vision_files(app_ai_dir) else (marker_ai_dir or app_ai_dir)
+        self._set_ai_dir(initial_ai_dir)
+        self._setup_lock = threading.Lock()
+        self._closed = threading.Event()
         self._process: subprocess.Popen | None = None
         self._port: int | None = None
         self._server_lock = threading.Lock()
@@ -56,6 +76,261 @@ class LocalVisionOCR:
         self._vision_error = ""
         self._server_stderr: deque[str] = deque(maxlen=80)
         self._server_stderr_reader: threading.Thread | None = None
+
+    def _read_saved_ai_dir(self) -> Path | None:
+        if not self._ai_location_file or not self._ai_location_file.is_file():
+            return None
+        try:
+            value = self._ai_location_file.read_text(encoding="utf-8").strip()
+            return Path(value).expanduser().resolve() if value else None
+        except (OSError, ValueError):
+            return None
+
+    @staticmethod
+    def _contains_vision_files(ai_dir: Path) -> bool:
+        model_dir = ai_dir / "models" / "qwen3vl-2b"
+        server_name = "llama-server.exe" if os.name == "nt" else "llama-server"
+        return all((model_dir / name).is_file() for name in (MODEL_FILE, PROJECTOR_FILE)) and (
+            ai_dir / "llama" / "runtime" / server_name
+        ).is_file()
+
+    def _set_ai_dir(self, ai_dir: Path) -> None:
+        self.ai_dir = Path(ai_dir).expanduser().resolve()
+        self.model_dir = self.ai_dir / "models" / "qwen3vl-2b"
+        self.model_path = self.model_dir / MODEL_FILE
+        self.projector_path = self.model_dir / PROJECTOR_FILE
+        self.server_path = self.ai_dir / "llama" / "runtime" / (
+            "llama-server.exe" if os.name == "nt" else "llama-server"
+        )
+
+    @property
+    def server_running(self) -> bool:
+        return bool(self._process and self._process.poll() is None)
+
+    @staticmethod
+    def _download_verified_file(
+        url: str,
+        destination: Path,
+        expected_bytes: int,
+        expected_sha256: str,
+        progress_callback=None,
+        cancel_event: threading.Event | None = None,
+    ) -> None:
+        """Download a fixed HTTPS asset, resume interrupted transfers, and verify it before use."""
+        if cancel_event and cancel_event.is_set():
+            raise RuntimeError("Le téléchargement du modèle IA a été annulé à la fermeture de l’application.")
+        if destination.is_file():
+            with destination.open("rb") as existing_file:
+                existing_hash = hashlib.file_digest(existing_file, "sha256").hexdigest().upper()
+            if destination.stat().st_size == expected_bytes and existing_hash == expected_sha256:
+                if progress_callback:
+                    progress_callback(expected_bytes, expected_bytes)
+                return
+            raise RuntimeError(
+                f"Le fichier {destination.name} existe déjà mais ne correspond pas à son empreinte officielle. "
+                "Déplacez-le avant de réessayer."
+            )
+
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        partial_path = destination.with_name(destination.name + ".part")
+        offset = partial_path.stat().st_size if partial_path.is_file() else 0
+        if offset == expected_bytes:
+            with partial_path.open("rb") as partial_file:
+                partial_hash = hashlib.file_digest(partial_file, "sha256").hexdigest().upper()
+            if partial_hash == expected_sha256:
+                os.replace(partial_path, destination)
+                if progress_callback:
+                    progress_callback(expected_bytes, expected_bytes)
+                return
+            partial_path.unlink()
+            offset = 0
+        if offset > expected_bytes:
+            partial_path.unlink()
+            offset = 0
+        headers = {"User-Agent": "OCRLocal/0.1 model installer"}
+        if offset:
+            headers["Range"] = f"bytes={offset}-"
+        request = Request(url, headers=headers)
+        try:
+            if cancel_event and cancel_event.is_set():
+                raise RuntimeError("Le téléchargement du modèle IA a été annulé à la fermeture de l’application.")
+            with urlopen(request, timeout=60) as response:
+                status = getattr(response, "status", None)
+                if status is None:
+                    status = response.getcode()
+                content_range = response.headers.get("Content-Range", "")
+                resume = offset > 0 and status == 206 and content_range.startswith(f"bytes {offset}-")
+                if not resume:
+                    offset = 0
+                downloaded = offset
+                mode = "ab" if resume else "wb"
+                with partial_path.open(mode) as output:
+                    while True:
+                        if cancel_event and cancel_event.is_set():
+                            raise RuntimeError("Le téléchargement du modèle IA a été annulé à la fermeture de l’application.")
+                        chunk = response.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        output.write(chunk)
+                        downloaded += len(chunk)
+                        if downloaded > expected_bytes:
+                            raise RuntimeError(f"Taille inattendue pendant le téléchargement de {destination.name}.")
+                        if progress_callback:
+                            progress_callback(downloaded, expected_bytes)
+        except (HTTPError, URLError, TimeoutError, OSError) as error:
+            raise RuntimeError(
+                f"Téléchargement interrompu pour {destination.name}. Relancez l’action pour reprendre le transfert."
+            ) from error
+
+        actual_size = partial_path.stat().st_size
+        if actual_size != expected_bytes:
+            raise RuntimeError(
+                f"Téléchargement incomplet pour {destination.name} ({actual_size} / {expected_bytes} octets). "
+                "Relancez l’action pour reprendre le transfert."
+            )
+        with partial_path.open("rb") as partial_file:
+            digest = hashlib.file_digest(partial_file, "sha256").hexdigest().upper()
+        if digest != expected_sha256:
+            partial_path.unlink(missing_ok=True)
+            raise RuntimeError(f"La vérification SHA-256 a échoué pour {destination.name}; le fichier a été supprimé.")
+        os.replace(partial_path, destination)
+
+    @staticmethod
+    def _runtime_version(server_path: Path) -> str:
+        try:
+            result = subprocess.run(
+                [str(server_path), "--version"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+                cwd=str(server_path.parent),
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return (result.stdout + "\n" + result.stderr) if result.returncode == 0 else ""
+
+    @staticmethod
+    def _extract_verified_runtime(archive_path: Path, destination: Path, staging_dir: Path) -> None:
+        extracted_dir = staging_dir / "llama-extracted"
+        extracted_dir.mkdir()
+        try:
+            with zipfile.ZipFile(archive_path) as archive:
+                for entry in archive.infolist():
+                    name = entry.filename.replace("\\", "/")
+                    parts = Path(name).parts
+                    if name.startswith("/") or ".." in parts or (parts and ":" in parts[0]):
+                        raise RuntimeError("L’archive du moteur IA contient un chemin invalide.")
+                    if entry.file_size > 250 * 1024 * 1024:
+                        raise RuntimeError("L’archive du moteur IA dépasse la taille décompressée autorisée.")
+                archive.extractall(extracted_dir)
+            server = next(extracted_dir.rglob("llama-server.exe"), None)
+            if not server:
+                raise RuntimeError("llama-server.exe est absent de l’archive vérifiée.")
+            shutil.copytree(server.parent, destination, dirs_exist_ok=True)
+        except (OSError, zipfile.BadZipFile) as error:
+            raise RuntimeError("Impossible d’installer le moteur llama.cpp vérifié.") from error
+
+    def install_and_start(self, progress_callback=None) -> None:
+        """Install missing model assets from verified upstreams and start the local server."""
+        if os.name != "nt":
+            raise RuntimeError("Le téléchargement du moteur IA depuis l’interface est prévu pour Windows.")
+        if not self._setup_lock.acquire(blocking=False):
+            raise RuntimeError("Le téléchargement ou le démarrage du modèle IA est déjà en cours.")
+
+        try:
+            if self._closed.is_set():
+                raise RuntimeError("La préparation du modèle IA a été annulée à la fermeture de l’application.")
+            if not self.vision_available:
+                ai_dir = self.ai_dir
+                try:
+                    ai_dir.mkdir(parents=True, exist_ok=True)
+                    probe = ai_dir / f".write-test-{os.getpid()}-{threading.get_ident()}"
+                    probe.touch(exist_ok=False)
+                    probe.unlink()
+                except OSError as error:
+                    if not self.user_data_dir:
+                        raise RuntimeError(
+                            "Le dossier à côté de l’EXE n’est pas accessible en écriture. "
+                            "Déplacez l’application dans votre dossier utilisateur puis réessayez."
+                        ) from error
+                    ai_dir = self.user_data_dir / "ai"
+                    try:
+                        ai_dir.mkdir(parents=True, exist_ok=True)
+                        probe = ai_dir / f".write-test-{os.getpid()}-{threading.get_ident()}"
+                        probe.touch(exist_ok=False)
+                        probe.unlink()
+                    except OSError as fallback_error:
+                        raise RuntimeError("Impossible d’écrire le modèle IA dans le dossier utilisateur.") from fallback_error
+                    if self._ai_location_file:
+                        self._ai_location_file.parent.mkdir(parents=True, exist_ok=True)
+                        self._ai_location_file.write_text(str(ai_dir.resolve()), encoding="utf-8")
+                    self._set_ai_dir(ai_dir)
+
+                self.model_dir.mkdir(parents=True, exist_ok=True)
+                total_bytes = AI_DOWNLOAD_BYTES
+                completed_bytes = 0
+
+                def report_file(file_name: str, current: int, total: int) -> None:
+                    if progress_callback:
+                        progress_callback(
+                            min(0.94, (completed_bytes + current) / total_bytes * 0.94),
+                            f"Téléchargement et vérification : {file_name} ({current / total * 100:.0f} %)",
+                        )
+
+                self._download_verified_file(
+                    f"{MODEL_BASE_URL}/{MODEL_FILE}?download=true",
+                    self.model_path,
+                    MODEL_BYTES,
+                    MODEL_SHA256,
+                    lambda current, total: report_file(MODEL_FILE, current, total),
+                    self._closed,
+                )
+                completed_bytes += MODEL_BYTES
+                self._download_verified_file(
+                    f"{MODEL_BASE_URL}/{PROJECTOR_FILE}?download=true",
+                    self.projector_path,
+                    PROJECTOR_BYTES,
+                    PROJECTOR_SHA256,
+                    lambda current, total: report_file(PROJECTOR_FILE, current, total),
+                    self._closed,
+                )
+                completed_bytes += PROJECTOR_BYTES
+
+                runtime_dir = self.server_path.parent
+                runtime_dir.mkdir(parents=True, exist_ok=True)
+                version = self._runtime_version(self.server_path) if self.server_path.is_file() else ""
+                if self.server_path.is_file() and LLAMA_BUILD not in version:
+                    raise RuntimeError(
+                        "Un moteur llama-server différent est déjà présent. Déplacez le dossier ai\\llama\\runtime avant de réessayer."
+                    )
+                if LLAMA_BUILD not in version:
+                    with tempfile.TemporaryDirectory(prefix=".ai-install-", dir=self.ai_dir) as temporary:
+                        staging_dir = Path(temporary)
+                        archive_path = staging_dir / "llama-runtime.zip"
+                        self._download_verified_file(
+                            LLAMA_URL,
+                            archive_path,
+                            LLAMA_BYTES,
+                            LLAMA_SHA256,
+                            lambda current, total: report_file("moteur llama.cpp", current, total),
+                            self._closed,
+                        )
+                        self._extract_verified_runtime(archive_path, runtime_dir, staging_dir)
+                    version = self._runtime_version(self.server_path)
+                    if LLAMA_BUILD not in version:
+                        raise RuntimeError("Le moteur llama.cpp installé n’a pas la version attendue.")
+
+            if not self.vision_available:
+                raise RuntimeError("Installation incomplète : les fichiers du modèle IA sont introuvables.")
+            if progress_callback:
+                progress_callback(0.96, "Démarrage du modèle IA local. Le premier chargement peut prendre quelques minutes…")
+            self._start_server()
+            if progress_callback:
+                progress_callback(1.0, "Modèle IA téléchargé, vérifié et lancé sur cet ordinateur.")
+        finally:
+            self._setup_lock.release()
 
     def _capture_server_stderr(self, stream) -> None:
         try:
@@ -110,12 +385,16 @@ class LocalVisionOCR:
         return "Modèle vision optionnel absent; Tesseract local sera utilisé." if self.fallback.available else ""
 
     def _start_server(self) -> str:
+        if self._closed.is_set():
+            raise RuntimeError("L’application est en cours de fermeture; le modèle IA n’a pas été lancé.")
         if self._process and self._process.poll() is None and self._port is not None:
             return f"http://127.0.0.1:{self._port}"
         if not self.vision_available:
             raise RuntimeError("Le modèle Qwen3-VL local ou son moteur llama-server est absent.")
 
         with self._server_lock:
+            if self._closed.is_set():
+                raise RuntimeError("L’application est en cours de fermeture; le modèle IA n’a pas été lancé.")
             if self._process and self._process.poll() is None and self._port is not None:
                 return f"http://127.0.0.1:{self._port}"
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
@@ -186,6 +465,17 @@ class LocalVisionOCR:
             base_url = f"http://127.0.0.1:{port}"
             deadline = time.monotonic() + 300
             while time.monotonic() < deadline:
+                if self._closed.is_set():
+                    if self._process and self._process.poll() is None:
+                        self._process.terminate()
+                        try:
+                            self._process.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            self._process.kill()
+                            self._process.wait(timeout=3)
+                    self._process = None
+                    self._port = None
+                    raise RuntimeError("Le démarrage du modèle IA a été annulé à la fermeture de l’application.")
                 if self._process.poll() is not None:
                     exit_code = self._process.returncode
                     if self._server_stderr_reader:
@@ -468,6 +758,7 @@ class LocalVisionOCR:
         return {"document_type_id": str(type_id), "fields": values}
 
     def close(self) -> None:
+        self._closed.set()
         with self._server_lock:
             process = self._process
             self._process = None

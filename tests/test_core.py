@@ -1,7 +1,10 @@
 import json
+import hashlib
+import io
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from ocrdesk.core import (
     LocalRepository,
@@ -14,6 +17,29 @@ from ocrdesk.formats import extract_document
 
 
 class CoreTests(unittest.TestCase):
+    def test_ai_asset_download_is_verified_before_installing(self):
+        from ocrdesk.vision import LocalVisionOCR
+
+        contents = b"verified local model test"
+        response = io.BytesIO(contents)
+        response.status = 200
+        response.headers = {}
+        response.getcode = lambda: 200
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary) / "model.gguf"
+            progress = []
+            with patch("ocrdesk.vision.urlopen", return_value=response):
+                LocalVisionOCR._download_verified_file(
+                    "https://example.test/model.gguf",
+                    target,
+                    len(contents),
+                    hashlib.sha256(contents).hexdigest().upper(),
+                    lambda current, total: progress.append((current, total)),
+                )
+            self.assertEqual(target.read_bytes(), contents)
+            self.assertEqual(progress[-1], (len(contents), len(contents)))
+            self.assertFalse(target.with_name("model.gguf.part").exists())
+
     def test_identity_card_is_detected_from_french_terms(self):
         result = classify("RÉPUBLIQUE FRANÇAISE\nCARTE NATIONALE D'IDENTITÉ", default_types(), [])
         self.assertEqual(result["category_id"], "carte-identite-fr")

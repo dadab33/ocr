@@ -36,6 +36,14 @@ h1 span { color: var(--teal); }
 .status-warning { color: #98611f; }
 .status-warning .status-dot { background: #d69638; box-shadow: 0 0 0 3px #f7ebd8; }
 .status-separator { color: #a7b3b6; }
+.ai-manager { display: flex; align-items: center; justify-content: space-between; gap: 18px; max-width: 760px; margin-top: 18px; padding: 13px 15px; border: 1px solid #dfe9e6; border-radius: 9px; background: #fff; }
+.ai-manager-copy { display: grid; flex: 1; gap: 4px; min-width: 0; }
+.ai-manager-copy strong { color: #344b4b; font-size: 12px; }
+.ai-manager-copy span { color: var(--muted); font-size: 10px; line-height: 1.5; }
+.ai-manager-copy .ai-error { color: #a64e43; }
+.ai-progress-track { height: 5px; overflow: hidden; margin-top: 5px; border-radius: 5px; background: #e8efed; }
+.ai-progress-bar { width: 0; height: 100%; border-radius: inherit; background: var(--teal); transition: width .25s ease; }
+.ai-manager .button { flex: 0 0 auto; }
 .tabs { display: flex; gap: 8px; border-bottom: 1px solid var(--line); margin-bottom: 29px; overflow-x: auto; }
 .tab { position: relative; border: 0; background: transparent; padding: 13px 15px 15px; color: #687781; white-space: nowrap; font-size: 13px; }
 .tab.active { color: var(--teal-dark); font-weight: 650; }
@@ -180,6 +188,8 @@ textarea.text-input { resize: vertical; line-height: 1.5; }
   .tabs { gap: 0; }
   .tab { padding-left: 10px; padding-right: 10px; font-size: 11px; }
   .section-heading { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .ai-manager { align-items: stretch; flex-direction: column; gap: 10px; }
+  .ai-manager .button { width: 100%; }
   .upload-box { min-height: 220px; padding: 15px; }
   .result-card, .editor-card, .catalog-card { padding: 15px; }
   .result-fields { grid-template-columns: 1fr; }

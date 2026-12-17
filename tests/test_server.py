@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 from urllib.request import Request, urlopen
@@ -11,6 +12,56 @@ from ocrdesk.core import classify
 
 
 class LocalServerTests(unittest.TestCase):
+    def test_ai_setup_endpoint_starts_background_task_and_reports_status(self):
+        class FakeTesseract:
+            available = True
+            error = ""
+
+        class FakeVision:
+            available = True
+            vision_available = False
+            server_running = False
+            engine_name = "Tesseract"
+            vision_message = "Modèle vision optionnel absent."
+            error = ""
+
+            def install_and_start(self, progress_callback):
+                progress_callback(0.5, "Téléchargement test")
+                self.vision_available = True
+                self.server_running = True
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as temporary:
+            vision = FakeVision()
+            with (
+                patch("ocrdesk.app.LocalTesseract", return_value=FakeTesseract()),
+                patch("ocrdesk.app.LocalVisionOCR", return_value=vision),
+            ):
+                server = create_server(data_dir=Path(temporary))
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                base = f"http://127.0.0.1:{server.server_port}"
+                try:
+                    request = Request(base + "/api/ai/setup", data=b"{}", headers={"Content-Type": "application/json"}, method="POST")
+                    with urlopen(request, timeout=3) as response:
+                        self.assertEqual(response.status, 202)
+                    deadline = time.monotonic() + 3
+                    while time.monotonic() < deadline:
+                        with urlopen(base + "/api/ai/status", timeout=3) as response:
+                            status = json.loads(response.read())
+                        if not status["busy"]:
+                            break
+                        time.sleep(0.01)
+                    self.assertFalse(status["busy"])
+                    self.assertTrue(status["installed"])
+                    self.assertTrue(status["running"])
+                finally:
+                    server.shutdown()
+                    server.server_close()
+                    thread.join(timeout=3)
+
     def test_local_ui_and_text_processing_api(self):
         with tempfile.TemporaryDirectory() as temporary:
             server = create_server(data_dir=Path(temporary))
@@ -20,7 +71,13 @@ class LocalServerTests(unittest.TestCase):
             base = f"http://127.0.0.1:{server.server_port}"
             try:
                 with urlopen(base + "/", timeout=3) as response:
-                    self.assertIn(b"OCR Local", response.read())
+                    page = response.read()
+                    self.assertIn(b"OCR Local", page)
+                    self.assertIn(b"ai-setup", page)
+                with urlopen(base + "/api/ai/status", timeout=3) as response:
+                    ai_status = json.loads(response.read())
+                self.assertFalse(ai_status["busy"])
+                self.assertEqual(ai_status["total_bytes"], 1579909770)
                 with urlopen(base + "/api/types", timeout=3) as response:
                     types = json.loads(response.read())
                 self.assertEqual(types[0]["id"], "carte-identite-fr")
